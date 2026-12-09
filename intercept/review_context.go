@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 const reviewTextLimit = 4000
@@ -25,8 +27,13 @@ type ReviewInput struct {
 	Version    int               `json:"version"`
 	WorkingDir string            `json:"working_directory,omitempty"`
 	Background *ReviewBackground `json:"background,omitempty"`
-	Tool       string            `json:"tool_name"`
-	Arguments  json.RawMessage   `json:"arguments"`
+	// Scope is program-derived authorization context: the human-authored declaration
+	// (bounded), the targets this call names, whether they matched, and the call's
+	// effect class. It is never built from tool arguments, page content or model
+	// text, so it cannot be forged from inside the reviewed call.
+	Scope     *db.InterceptScope `json:"scope,omitempty"`
+	Tool      string             `json:"tool_name"`
+	Arguments json.RawMessage    `json:"arguments"`
 }
 
 type reviewContextKey struct{}
@@ -55,7 +62,7 @@ func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessag
 	if !json.Valid(arguments) {
 		return ReviewInput{}, fmt.Errorf("工具参数不是有效 JSON")
 	}
-	in := ReviewInput{Version: 4, Tool: tool, Arguments: append(json.RawMessage(nil), arguments...)}
+	in := ReviewInput{Version: 5, Tool: tool, Arguments: append(json.RawMessage(nil), arguments...)}
 	if env, ok := ctx.Value(reviewContextKey{}).(reviewEnvironment); ok {
 		in.WorkingDir = env.workingDir
 		background := env.background

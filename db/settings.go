@@ -43,6 +43,14 @@ ON CONFLICT (key) DO NOTHING`, key, value)
 	return n > 0, nil
 }
 
+// DeleteSetting removes a setting key. Restoring a snapshot needs to distinguish
+// "was absent" from "was empty": an empty value is a real stored value for some
+// keys, so restoring absence is a delete, not an empty write.
+func (d *DB) DeleteSetting(key string) error {
+	_, err := d.Exec(`DELETE FROM settings WHERE key=$1`, key)
+	return err
+}
+
 // GetBool returns the boolean setting, or def when unset/unparseable.
 func (d *DB) GetBool(key string, def bool) bool {
 	v, ok, err := d.GetSetting(key)

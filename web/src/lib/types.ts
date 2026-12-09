@@ -1332,6 +1332,29 @@ export interface JudgeConfig {
   fail_action: "allow" | "ask" | "deny"; // 模型出错/超时/不可解析时的回退
   ask_timeout_seconds: number; // 模型判 ask 转人工后的审批等待超时
   ask_timeout_action: "allow" | "deny"; // 审批超时后的默认动作
+  // 授权范围：只把「目标侧数据删除类」的 deny 降级，宿主破坏类恒拦截。
+  // off = 保持原行为；allow = 范围内直接放行；ask = 范围内转人工。
+  scope_policy: "off" | "allow" | "ask";
+  scope_declared_targets: string[]; // 人工登记的域名/IP/CIDR/URL
+  scope_ask_timeout_seconds: number; // 范围内转人工的等待超时
+  scope_ask_timeout_action: "allow" | "deny"; // 该审批超时后的默认动作
+}
+
+// OwnedMode: 自有站模式（一键）。开启后目标侧调用不再被平台拦截，也不再进入
+// 模型兜底审查；宿主破坏类仍然是硬底线。
+export interface OwnedMode {
+  enabled: boolean;
+  targets: string[];
+  since?: string;
+}
+
+// InterceptScopeState: 「授权范围 / 自有站模式」面板的回读模型。
+export interface InterceptScopeState {
+  owned_mode: OwnedMode;
+  policy: "off" | "allow" | "ask";
+  declared_targets: string[];
+  allow_writes: boolean;
+  asset_gate_allow_overrides_block: boolean;
 }
 
 // JudgeUsage: 模型兜底审批(judge 通道)的累计 token 用量 + 近 N 天每日序列。

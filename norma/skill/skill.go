@@ -91,10 +91,19 @@ func (r *Registry) List() []Skill {
 // request. Cap the total and clip over-long descriptions; once the budget is hit
 // the remaining skills degrade to name-only (never dropped — the model must
 // still be able to invoke them).
+//
+// 16000 covers the shipped catalog (13 local skills + the 83-skill Claude-BugHunter
+// bundle) at ~9k chars. The block is a stable prefix, so prompt caching absorbs
+// most of the per-turn cost; descriptions in the bundle are compressed to one
+// line each so the budget stays predictable.
 const (
-	maxSkillListingChars = 8000
+	maxSkillListingChars = 16000
 	maxSkillDescChars    = 500
 )
+
+// Listing renders the available-skills block exactly as the Skill tool shows it.
+// Exported so tests (and the UI) can assert the budget instead of re-deriving it.
+func (r *Registry) Listing() string { return r.listing() }
 
 // name returns that skill's instructions for the agent to follow.
 func (r *Registry) Tool() tool.CoreTool {

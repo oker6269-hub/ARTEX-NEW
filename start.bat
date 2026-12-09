@@ -19,6 +19,11 @@ rem （selfupdate 包）。脚本保持傻瓜化，详见 start.sh 顶部的说�
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+rem 禁用 git / GCM 的交互式凭据弹窗：agent 克隆不存在或私有仓库时，凭据窗口会把
+rem 工具调用永久挂起（等待人工输入）。设为非交互后 git 直接失败返回，agent 可立刻换路径。
+set "GIT_TERMINAL_PROMPT=0"
+set "GCM_INTERACTIVE=never"
+
 set "BIN=artex.exe"
 if not exist "%BIN%" (
 	echo [artex] 找不到可执行文件 %BIN% 1>&2

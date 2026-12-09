@@ -99,6 +99,25 @@ func TestEvaluateAssetGate(t *testing.T) {
 	}
 }
 
+// TestEvaluateAssetGateAllowOverrides pins the opt-in inversion used when the
+// operator explicitly declares "this asset is mine": a task-level allow rule then
+// wins over the global blocklist. The default (false) keeps block-first.
+func TestEvaluateAssetGateAllowOverrides(t *testing.T) {
+	block := []AssetInterceptRule{rule("fuzzy_domain", ".gov.cn", true)}
+	allow := []AssetInterceptRule{rule("exact_domain", "www.gov.cn", true)}
+
+	if d := EvaluateAssetGateOpts(block, allow, []string{"www.gov.cn"}, nil, nil, false); d.Allowed {
+		t.Fatal("默认语义下拦截仍应优先")
+	}
+	if d := EvaluateAssetGateOpts(block, allow, []string{"www.gov.cn"}, nil, nil, true); !d.Allowed {
+		t.Fatalf("开启覆盖后应放行，reason=%q", d.Reason)
+	}
+	// 覆盖只对命中的目标生效，别的目标仍按 block/白名单处理。
+	if d := EvaluateAssetGateOpts(block, allow, []string{"other.gov.cn"}, nil, nil, true); d.Allowed {
+		t.Fatal("未命中允许规则的目标不应被覆盖")
+	}
+}
+
 func TestAssetInterceptCandidates(t *testing.T) {
 	// 只带 URL 的服务资产：host 应被拆出并归入域名候选，从而被 fuzzy_domain 命中。
 	a := &Asset{Type: "service", URL: "https://portal.beijing.gov.cn:8443/app"}

@@ -279,6 +279,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV3(); err != nil {
 		return fmt.Errorf("seed intercept rules v3: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV4(); err != nil {
+		return fmt.Errorf("seed intercept rules v4: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -323,19 +326,138 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon": {"auto", "pentest", "worker"},
+	// 2026-11 知识库更新（来源与 commit 见 kb/manifest.json）：
+	// 全部绑定到真正执行工具的 agent（pentest 独立渗透 / worker 任务执行），
+	// 不绑 planner（只做规划，不调工具）与 mainagent（人机接口）。
+	"web-app-assessment":          {"pentest", "worker"},
+	"injection-variation-matrix":  {"pentest", "worker"},
+	"access-control-differential": {"pentest", "worker"},
+	"api-contract-and-authz":      {"pentest", "worker"},
+	"authn-token-and-session":     {"pentest", "worker"},
+	"file-upload-parser-chain":    {"pentest", "worker"},
+	"cloud-container-surface":     {"pentest", "worker"},
+	"ad-internal-path":            {"pentest", "worker"},
+	"source-review-sinks":         {"pentest", "worker"},
+	"evidence-and-report":         {"pentest", "worker"},
+	// aimy-skill 集成：技能声明 mcps: aimy，加载后解锁 111 个检测命令。
+	"aimy-toolkit": {"pentest", "worker"},
+}
+
+// bughunterSkills 是 Claude-BugHunter（elementalsouls/Claude-BugHunter，代码 MIT /
+// 技能内容 CC BY 4.0）随仓库分发的 83 个技能目录名，由
+// scripts/import-bughunter.ps1 导入到 skills/。默认只绑定真正执行工具的
+// pentest 与 worker：planner 只做规划、mainagent 是人机接口，都不需要这 83 份正文。
+// 想临时收起某个技能用 UI 的技能可见性开关，不要改这里（改了会被下次 seed 重新加回）。
+var bughunterSkills = []string{
+	"apk-redteam-pipeline",
+	"bb-local-toolkit",
+	"bb-methodology",
+	"bug-bounty",
+	"bugcrowd-reporting",
+	"cloud-iam-deep",
+	"enterprise-vpn-attack",
+	"evidence-hygiene",
+	"hunt-api-misconfig",
+	"hunt-aspnet",
+	"hunt-ato",
+	"hunt-auth-bypass",
+	"hunt-brute-force",
+	"hunt-business-logic",
+	"hunt-cache-poison",
+	"hunt-captcha-bypass",
+	"hunt-cicd",
+	"hunt-clickjacking",
+	"hunt-cloud-misconfig",
+	"hunt-cors",
+	"hunt-csrf",
+	"hunt-deserialization",
+	"hunt-dispatch",
+	"hunt-dom",
+	"hunt-exceptional-conditions",
+	"hunt-file-upload",
+	"hunt-fintech-graphql",
+	"hunt-forgot-password",
+	"hunt-graphql",
+	"hunt-grpc",
+	"hunt-host-header",
+	"hunt-html-injection",
+	"hunt-http-smuggling",
+	"hunt-idor",
+	"hunt-jwt-crypto",
+	"hunt-k8s",
+	"hunt-laravel",
+	"hunt-ldap",
+	"hunt-lfi",
+	"hunt-llm-ai",
+	"hunt-mfa-bypass",
+	"hunt-misc",
+	"hunt-nextjs",
+	"hunt-nodejs",
+	"hunt-nosqli",
+	"hunt-ntlm-info",
+	"hunt-oauth",
+	"hunt-open-redirect",
+	"hunt-race-condition",
+	"hunt-rag-vector",
+	"hunt-rce",
+	"hunt-saml",
+	"hunt-session",
+	"hunt-shadow-api",
+	"hunt-sharepoint",
+	"hunt-source-leak",
+	"hunt-spa-api",
+	"hunt-springboot",
+	"hunt-sqli",
+	"hunt-ssrf",
+	"hunt-ssti",
+	"hunt-subdomain",
+	"hunt-tls-network",
+	"hunt-websocket",
+	"hunt-xss",
+	"hunt-xxe",
+	"ios-redteam-pipeline",
+	"m365-entra-attack",
+	"meme-coin-audit",
+	"mid-engagement-ir-detection",
+	"offensive-osint",
+	"okta-attack",
+	"osint-methodology",
+	"recon-scope-triage",
+	"redteam-mindset",
+	"redteam-report-template",
+	"report-writing",
+	"security-arsenal",
+	"supply-chain-attack-recon",
+	"triage-validation",
+	"vmware-vcenter-attack",
+	"web2-recon",
+	"web3-audit",
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
 // agents. Insert-if-absent (ON CONFLICT DO NOTHING) so a user's later toggle-off is
 // never resurrected on restart — matches the browser-MCP / intercept-rule seed policy.
 func (d *DB) seedBuiltinSkillVisibility() error {
-	for skillName, agentKeys := range builtinSkillVisibility {
-		for _, key := range agentKeys {
-			if _, err := d.Exec(`
+	bind := func(skillName, agentKey string) error {
+		if _, err := d.Exec(`
 INSERT INTO agent_skill_visibility(agent_id, skill_name, enabled)
 SELECT id, $2, true FROM agents WHERE key=$1
-ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
-				return fmt.Errorf("skill %s → agent %s: %w", skillName, key, err)
+ON CONFLICT (agent_id, skill_name) DO NOTHING`, agentKey, skillName); err != nil {
+			return fmt.Errorf("skill %s → agent %s: %w", skillName, agentKey, err)
+		}
+		return nil
+	}
+	for skillName, agentKeys := range builtinSkillVisibility {
+		for _, key := range agentKeys {
+			if err := bind(skillName, key); err != nil {
+				return err
+			}
+		}
+	}
+	for _, skillName := range bughunterSkills {
+		for _, key := range []string{"pentest", "worker"} {
+			if err := bind(skillName, key); err != nil {
+				return err
 			}
 		}
 	}
@@ -614,4 +736,37 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v3", "done")
+}
+
+// V1 的第一条规则（`[内置] 递归强制删除 rm -rf`）不看目标路径：`rm -rf ./out`
+// 与 `rm -rf /etc` 同罪。自测时清理本次任务的临时目录会直接吃 DENY，agent 只能
+// 换写法重试，反而更像在绕防护。V4 把这条换成"只看系统路径"的精确规则，并把 V1
+// 的粗规则停用（只停用同名内置规则，用户自建的规则不受影响；一次性，受 flag 保护）。
+// RE2 没有 lookahead，所以"系统路径但不含 /tmp"只能正向枚举：无争议的目录直列，
+// var/dev 只列真正致命的子路径（/var/lib、/dev/sd* 等），/tmp、/var/tmp、/dev/shm
+// 因此天然不命中。终结符含引号/分号，因为 tool_input 是 JSON 字符串。
+const rmSystemPathPattern = `(?i)\brm\b[^|;&\n]{0,120}(?:--no-preserve-root|(?:^|\s)-[a-z]*[rf][a-z]*\s+(?:/|~)(?:[/"';|&\s]|$)|(?:^|\s)-[a-z]*[rf][a-z]*\s+/(?:etc|usr|boot|root|bin|sbin|lib|lib64|opt|srv|home|sys|proc|run|var/(?:lib|log|www|spool|mail|cache|backups)|dev/(?:sd|nvme|hd|vd|xvd))(?:[/"';|&\s]|$))`
+
+func (d *DB) seedDefaultInterceptRulesV4() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v4"); v == "done" {
+		return nil
+	}
+	const name = "[内置·精确] 递归删除系统路径"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 101, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name,
+		rmSystemPathPattern,
+		"禁止递归删除系统路径或家目录（rm -rf /、/etc、~ 等）。清理本次任务的临时目录/相对路径不受此规则限制。",
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	// 停用 V1 的粗规则：它是同一条内置规则的旧版本，被上面的精确规则取代。
+	if _, err := d.Exec(`
+UPDATE intercept_rules SET enabled=false
+ WHERE name='[内置] 递归强制删除 rm -rf'`); err != nil {
+		return fmt.Errorf("retire broad rm rule: %w", err)
+	}
+	return d.SetSetting("intercept_default_rules_v4", "done")
 }

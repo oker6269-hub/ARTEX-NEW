@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // TaskInterceptRuleInput is one task-level rule supplied at task creation.
@@ -61,6 +62,36 @@ func (s *AssetStore) TaskInterceptRulesSplit(taskID int64) (block, allow []Asset
 		}
 	}
 	return block, allow, nil
+}
+
+// TaskAllowTargetPatterns returns the enabled task-level allow patterns (the
+// human-authored authorization declaration for this task). Only patterns that can
+// describe a target are returned: domain, IP, URL and CIDR kinds. It backs the
+// intercept scope policy, which must never take authorization from model text.
+func (d *DB) TaskAllowTargetPatterns(taskID int64) ([]string, error) {
+	if taskID <= 0 {
+		return nil, nil
+	}
+	rows, err := d.Query(`
+SELECT pattern FROM task_intercept_rules
+ WHERE task_id=$1 AND enabled AND action='allow'
+   AND kind IN ('exact_domain','fuzzy_domain','exact_ip','fuzzy_ip','exact_url','fuzzy_url','cidr')
+ ORDER BY id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
 }
 
 func normalizeRuleAction(action string) string {

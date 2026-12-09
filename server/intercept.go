@@ -469,6 +469,54 @@ func (s *Server) interceptJudgeUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, usage)
 }
 
+// interceptScopeState is the read model for the 「授权范围 / 自有站模式」 panel.
+type interceptScopeState struct {
+	Owned                  intercept.OwnedMode `json:"owned_mode"`
+	Policy                 string              `json:"policy"`
+	DeclaredTargets        []string            `json:"declared_targets"`
+	AllowWrites            bool                `json:"allow_writes"`
+	AssetGateAllowOverride bool                `json:"asset_gate_allow_overrides_block"`
+}
+
+// interceptGetScope returns the one-click state plus the underlying settings it
+// drives, so the UI can render both the switch and the effective configuration.
+func (s *Server) interceptGetScope(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	cfg := s.m.interceptor.GetJudgeConfig()
+	writeJSON(w, 200, interceptScopeState{
+		Owned:                  s.m.interceptor.OwnedMode(),
+		Policy:                 s.m.interceptor.ScopePolicyOf(),
+		DeclaredTargets:        cfg.ScopeTargets,
+		AllowWrites:            pg.GetBool("scope_allow_writes", false),
+		AssetGateAllowOverride: pg.GetBool("asset_gate_allow_overrides_block", false),
+	})
+}
+
+// interceptSetOwnedMode is the one-click switch: it atomically declares targets,
+// relaxes the scope policy (including ordinary writes), makes in-scope calls skip
+// the model judge, and lets the asset gate through. Disabling restores the exact
+// previous settings from the snapshot. Host-destructive calls stay blocked either
+// way — they protect the machine running ARTEX, not the target.
+func (s *Server) interceptSetOwnedMode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool     `json:"enabled"`
+		Targets []string `json:"targets"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	st, err := s.m.interceptor.SetOwnedMode(req.Enabled, req.Targets)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
 // --- helpers ---
 
 type interceptRuleReq struct {

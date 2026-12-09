@@ -120,15 +120,30 @@ func (p *pendingManager) remove(id int64) {
 // free of any llm dependency. profileID == 0 means "use the active/default profile".
 type Reviewer func(ctx context.Context, profileID int64, prompt string, input ReviewInput) (Decision, error)
 
+// settingsKV is the subset of the settings store the scope/owned-mode state
+// machine needs. *db.DB satisfies it; tests substitute an in-memory map so the
+// one-click enable/restore behaviour is covered without a live PostgreSQL.
+type settingsKV interface {
+	GetSetting(key string) (value string, ok bool, err error)
+	SetSetting(key, value string) error
+	DeleteSetting(key string) error
+	GetBool(key string, def bool) bool
+	SetBool(key string, val bool) error
+}
+
 // Interceptor loads intercept rules from the database and evaluates them on
 // tool calls. It is safe for concurrent use.
 type Interceptor struct {
 	db           *db.DB
+	kv           settingsKV // settings surface; nil disables DB-backed scope/owned mode
 	mu           sync.RWMutex
 	cached       []compiledRule  // sorted by priority DESC; nil means not loaded yet
 	enabledTools map[string]bool // nil means not loaded yet
 	pending      *pendingManager
 	reviewer     Reviewer // nil = LLM fallback judge not wired
+	// scopeDecl, when set, supplies the authorization declaration explicitly
+	// (hosts/tests); nil means the DB-backed lookup in scope.go.
+	scopeDecl func(context.Context) ScopeDeclaration
 }
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.
@@ -149,7 +164,11 @@ var defaultEnabledTools = []string{
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on
 // first use.
 func New(d *db.DB) *Interceptor {
-	return &Interceptor{db: d, pending: newPendingManager()}
+	i := &Interceptor{db: d, pending: newPendingManager()}
+	if d != nil {
+		i.kv = d
+	}
+	return i
 }
 
 // Invalidate clears the in-memory rule cache and the enabled-tools cache.
@@ -295,6 +314,12 @@ type Decision struct {
 	TimeoutEnabled   bool
 	TimeoutSeconds   int
 	TimeoutAction    string // "deny" | "allow"
+	// Scope carries the program-derived authorization-scope facts for this call
+	// (nil when the run has no declaration). See ApplyScopePolicy.
+	Scope *ScopeFacts
+	// ScopeDowngrade records that an authorization declaration lowered the
+	// verdict ("deny->allow" / "deny->ask"); empty when it did not.
+	ScopeDowngrade string
 }
 
 // --- LLM fallback judge ---
@@ -333,6 +358,14 @@ type JudgeConfig struct {
 	FailAction        string `json:"fail_action"`       // allow|ask|deny
 	AskTimeoutSeconds int    `json:"ask_timeout_seconds"`
 	AskTimeoutAction  string `json:"ask_timeout_action"` // allow|deny
+	// 授权范围（scope）配置与兜底审批共用同一份配置对象，避免再造一个设置页。
+	// ScopePolicy: off（默认，保持原行为）| allow（范围内删除类放行）| ask（转人工）。
+	// ScopeTargets: 人工登记的目标（域名/IP/CIDR/URL），全局生效；任务级允许规则另行从
+	// task_intercept_rules 读取。
+	ScopePolicy            string   `json:"scope_policy"`
+	ScopeTargets           []string `json:"scope_declared_targets"`
+	ScopeAskTimeoutSeconds int      `json:"scope_ask_timeout_seconds"`
+	ScopeAskTimeoutAction  string   `json:"scope_ask_timeout_action"` // allow|deny
 }
 
 // judgeConfig reads the judge configuration from settings, applying defaults for
@@ -340,14 +373,18 @@ type JudgeConfig struct {
 // follows dwarfs a few KV reads, and freshness avoids a cache-invalidation path.
 func (i *Interceptor) judgeConfig() JudgeConfig {
 	c := JudgeConfig{
-		Enabled:           i.db.GetBool(settingJudgeEnabled, false),
-		ProfileID:         int64(i.getSettingInt(settingJudgeProfileID, 0)),
-		TimeoutSeconds:    i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
-		RetryCount:        min(max(i.getSettingInt(settingJudgeRetryCount, 0), 0), maxJudgeRetries),
-		RetryIntervalMS:   min(max(i.getSettingInt(settingJudgeRetryIntervalMS, defaultJudgeRetryIntervalMS), 0), maxJudgeRetryIntervalMS),
-		FailAction:        i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
-		AskTimeoutSeconds: i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
-		AskTimeoutAction:  i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
+		Enabled:                i.db.GetBool(settingJudgeEnabled, false),
+		ProfileID:              int64(i.getSettingInt(settingJudgeProfileID, 0)),
+		TimeoutSeconds:         i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
+		RetryCount:             min(max(i.getSettingInt(settingJudgeRetryCount, 0), 0), maxJudgeRetries),
+		RetryIntervalMS:        min(max(i.getSettingInt(settingJudgeRetryIntervalMS, defaultJudgeRetryIntervalMS), 0), maxJudgeRetryIntervalMS),
+		FailAction:             i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
+		AskTimeoutSeconds:      i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
+		AskTimeoutAction:       i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
+		ScopePolicy:            i.getSettingChoice(settingScopePolicy, ScopeOff, ScopeOff, ScopeAllow, ScopeAsk),
+		ScopeTargets:           i.scopeTargetsSetting(),
+		ScopeAskTimeoutSeconds: i.getSettingInt(settingScopeAskTimeoutSeconds, defaultScopeAskTimeoutSeconds),
+		ScopeAskTimeoutAction:  i.getSettingChoice(settingScopeAskTimeoutAction, defaultScopeAskTimeoutAction, "allow", "deny"),
 	}
 	// Prompt: stored value if non-empty, else the built-in template.
 	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
@@ -433,7 +470,66 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 	if err := i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
 		return err
 	}
+	// 授权范围：策略必须显式取值；目标列表原样保存（去空白、去重）。
+	policy := strings.TrimSpace(c.ScopePolicy)
+	switch policy {
+	case "":
+		policy = ScopeOff
+	case ScopeOff, ScopeAllow, ScopeAsk:
+	default:
+		return fmt.Errorf("scope_policy 只能是 off / allow / ask")
+	}
+	targets := make([]string, 0, len(c.ScopeTargets))
+	seen := map[string]bool{}
+	for _, t := range c.ScopeTargets {
+		if t = strings.TrimSpace(t); t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		targets = append(targets, t)
+	}
+	rawTargets, err := json.Marshal(targets)
+	if err != nil {
+		return err
+	}
+	if err := i.db.SetSetting(settingScopePolicy, policy); err != nil {
+		return err
+	}
+	if err := i.db.SetSetting(settingScopeTargets, string(rawTargets)); err != nil {
+		return err
+	}
+	if c.ScopeAskTimeoutSeconds > 0 {
+		if err := i.db.SetSetting(settingScopeAskTimeoutSeconds, strconv.Itoa(c.ScopeAskTimeoutSeconds)); err != nil {
+			return err
+		}
+	}
+	action := strings.TrimSpace(c.ScopeAskTimeoutAction)
+	if action == "" {
+		action = defaultScopeAskTimeoutAction
+	}
+	if action != "allow" && action != "deny" {
+		return fmt.Errorf("scope_ask_timeout_action 只能是 allow / deny")
+	}
+	if err := i.db.SetSetting(settingScopeAskTimeoutAction, action); err != nil {
+		return err
+	}
 	return nil
+}
+
+// scopeTargetsSetting reads the global scope_declared_targets array.
+func (i *Interceptor) scopeTargetsSetting() []string {
+	if i == nil || i.db == nil {
+		return nil
+	}
+	v, ok, err := i.db.GetSetting(settingScopeTargets)
+	if err != nil || !ok || strings.TrimSpace(v) == "" {
+		return nil
+	}
+	var list []string
+	if json.Unmarshal([]byte(v), &list) != nil {
+		return nil
+	}
+	return boundList(list, 50)
 }
 
 // Judge runs the LLM fallback judge for a tool call that matched no rule. It
@@ -453,6 +549,10 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 
 	input, contextErr := BuildReviewInput(ctx, tool, arguments)
 	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
+	// Scope facts are program-derived (declaration + current arguments) and are the
+	// only target-background the judge gets; free text is deliberately excluded so
+	// page content or tool output can never widen authorization.
+	input.Scope = i.ReviewScope(ctx, tool, arguments)
 	var out Decision
 	var err error
 	var modelInput []byte
@@ -460,6 +560,18 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 		// Invalid current arguments cannot be reviewed faithfully, regardless of
 		// the configured model-failure strategy. A human must resolve the input.
 		out = Decision{Action: "ask", ModelFallback: true, Message: "审查上下文不完整，需要人工确认：" + contextErr.Error()}
+	} else if i.AutoAllow(input.Scope) {
+		// Owned mode already covers this call. Skipping the model is the point: it
+		// removes both the latency/token cost and the model's own refusal surface for
+		// an asset the operator declared as theirs. The decision is still audited
+		// with the scope facts that produced it.
+		modelInput, _ = json.Marshal(input)
+		out = Decision{
+			Action:    "allow",
+			ProfileID: cfg.ProfileID,
+			Scope:     input.Scope,
+			Message:   "[自有站模式] 目标 " + input.Scope.Matched + " 在自有资产清单内，本次调用不进入模型审查。",
+		}
 	} else {
 		modelInput, _ = json.Marshal(input)
 		out, err = reviewWithRetry(ctx, rv, cfg, input)
@@ -481,6 +593,9 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 	}
 	// A model verdict never carries a rule; keep RuleID 0 (→ NULL) for history.
 	out.RuleID = 0
+	// Carry the scope facts into the decision so allow/deny/ask rows all show the
+	// authorization context the verdict was reached under.
+	out.Scope = input.Scope
 	if len(modelInput) > 0 {
 		out.ModelInput = modelInput
 		out.ModelInputDigest = digestInput(modelInput)

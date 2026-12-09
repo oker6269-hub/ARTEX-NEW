@@ -42,6 +42,28 @@ type InterceptAudit struct {
 	Output           string                  `json:"output,omitempty"`
 	OutputTruncated  bool                    `json:"output_truncated,omitempty"`
 	ExecutionEndedAt *time.Time              `json:"execution_ended_at,omitempty"`
+	// Scope records the authorization-scope facts that shaped this decision
+	// (declared targets, the targets named by the call, whether they matched, and
+	// the call's effect class). Empty when no declaration existed for the run, so
+	// pre-scope audit rows keep their exact previous shape.
+	Scope *InterceptScope `json:"scope,omitempty"`
+	// ScopeDowngrade is set when an authorization declaration lowered the verdict
+	// ("deny->allow" / "deny->ask"); empty means the verdict was never lowered.
+	ScopeDowngrade string `json:"scope_downgrade,omitempty"`
+}
+
+// InterceptScope is the audit/judge projection of one scope evaluation. Every
+// field except the policy is program-derived from the current arguments and the
+// human-authored declaration — never from model text.
+type InterceptScope struct {
+	Policy      string   `json:"policy"`             // off | allow | ask
+	Declared    []string `json:"declared,omitempty"` // human-authored entries
+	Targets     []string `json:"targets,omitempty"`  // targets named by this call
+	Matched     string   `json:"matched,omitempty"`  // declaration that covered it
+	InScope     bool     `json:"target_in_scope"`    // any target covered
+	CallClass   string   `json:"call_class"`         // read_only|target_write|target_data_destructive|host_destructive|unknown
+	Source      string   `json:"source,omitempty"`   // setting | task_allow_rule | owned_mode
+	AllowWrites bool     `json:"allow_writes,omitempty"`
 }
 
 type InterceptDetail struct {

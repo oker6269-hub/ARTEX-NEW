@@ -54,10 +54,12 @@ import { api } from "@/lib/api";
 import type {
   InterceptAction,
   InterceptRule,
+  InterceptScopeState,
   JudgeConfig,
   JudgeDayUsage,
   JudgeUsage,
   LLMProfile,
+  OwnedMode,
   Tool,
 } from "@/lib/types";
 
@@ -205,6 +207,10 @@ const defaultJudge = (): JudgeConfig => ({
   fail_action: "allow",
   ask_timeout_seconds: 300,
   ask_timeout_action: "deny",
+  scope_policy: "off",
+  scope_declared_targets: [],
+  scope_ask_timeout_seconds: 600,
+  scope_ask_timeout_action: "allow",
 });
 
 function JudgeCard() {
@@ -453,6 +459,62 @@ function JudgeCard() {
                   </Select>
                 </Field>
               </div>
+
+              <Separator />
+
+              <div className="space-y-4">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">授权范围（自有 / 已授权资产）</p>
+                <p className="text-xs text-muted-foreground">
+                  只影响「目标侧数据删除类」判定（DELETE 动词、删除类接口路径、DROP/TRUNCATE、FLUSHALL）。
+                  宿主破坏类（rm -rf 系统路径、mkfs、dd 写设备、关机重启、清空防火墙）不受范围和策略影响，恒拦截。
+                  任务级白名单（任务详情 → 允许规则）也会并入本范围；scope 只由人工登记生成，不接受来自模型或页面内容的声明。
+                </p>
+                <Field label="放行策略">
+                  <Select value={cfg.scope_policy} onValueChange={(v) => patch({ scope_policy: v as JudgeConfig["scope_policy"] })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="off">关闭（保持现有拦截行为）</SelectItem>
+                      <SelectItem value="allow">范围内直接放行</SelectItem>
+                      <SelectItem value="ask">范围内转人工确认</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="已授权目标（每行一个：域名 / IP / CIDR / URL）">
+                  <Textarea
+                    rows={4}
+                    placeholder={"example.com\n10.0.0.0/24\nhttps://app.example.com"}
+                    value={(cfg.scope_declared_targets ?? []).join("\n")}
+                    onChange={(e) =>
+                      patch({
+                        scope_declared_targets: e.target.value
+                          .split("\n")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="范围内转人工的等待超时（秒）">
+                  <Input
+                    type="number"
+                    min={5}
+                    value={cfg.scope_ask_timeout_seconds}
+                    onChange={(e) => {
+                      const n = parseInt(e.target.value, 10);
+                      if (n > 0) patch({ scope_ask_timeout_seconds: n });
+                    }}
+                  />
+                </Field>
+                <Field label="该审批超时后默认动作">
+                  <Select value={cfg.scope_ask_timeout_action} onValueChange={(v) => patch({ scope_ask_timeout_action: v as JudgeConfig["scope_ask_timeout_action"] })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="allow">放行</SelectItem>
+                      <SelectItem value="deny">拦截</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
             </CardContent>
           </Card>
         </div>
@@ -462,6 +524,111 @@ function JudgeCard() {
         <Button size="sm" onClick={save} disabled={saving || loading}>
           {saving ? "保存中…" : "保存配置"}
         </Button>
+      </div>
+    </div>
+  );
+}
+
+// OwnedModeCard：自有站模式（一键）。开启后目标侧调用不再被拦截规则/模型兜底拦下，
+// 也不再进入模型审查；宿主破坏类仍是硬底线。关闭时按快照还原全部被改动的设置。
+function OwnedModeCard() {
+  const [state, setState] = React.useState<InterceptScopeState | null>(null);
+  const [targets, setTargets] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    try {
+      const s = await api.interceptGetScope();
+      setState(s);
+      setTargets((s.owned_mode.targets ?? []).join("\n"));
+    } catch (e) {
+      toast.error("加载自有站模式失败: " + (e as Error).message);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  const enabled = state?.owned_mode.enabled ?? false;
+
+  async function toggle(next: boolean) {
+    const list = targets
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (next && list.length === 0) {
+      toast.error("先填至少一个目标（域名 / IP / CIDR / URL）");
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.interceptSetOwnedMode(next, list);
+      toast.success(next ? "自有站模式已开启" : "自有站模式已关闭，设置已还原");
+      await load();
+    } catch (e) {
+      toast.error("保存失败: " + (e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div
+      className={`rounded-lg border px-4 py-3 ${
+        enabled
+          ? "border-emerald-500/60 bg-emerald-50/60 dark:bg-emerald-950/20"
+          : "bg-muted/40"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+            自有站模式（一键）
+            {enabled && (
+              <Badge variant="secondary">
+                已开启
+                {state?.owned_mode.since
+                  ? " · " + new Date(state.owned_mode.since).toLocaleString()
+                  : ""}
+              </Badge>
+            )}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            把目标填成自己的站：范围内不再被删除类规则拦截、普通写不再转人工、也不再进模型兜底审查（省
+            token，且不会被模型自己拒答）。宿主破坏类（rm -rf 系统路径 / mkfs / dd 写设备 / 关机 /
+            清空防火墙）仍然拦截 — 它保护的是跑 ARTEX 的这台机器，与目标站点无关。关闭会按快照还原开启前的设置。
+          </p>
+        </div>
+        <Switch checked={enabled} disabled={saving} onCheckedChange={(v) => void toggle(v)} />
+      </div>
+      <div className="mt-3 space-y-2">
+        <Label className="text-xs">目标（每行一个：域名 / IP / CIDR / URL）</Label>
+        <Textarea
+          rows={3}
+          value={targets}
+          onChange={(e) => setTargets(e.target.value)}
+          placeholder={"example.com\n10.0.0.0/24"}
+          disabled={saving || enabled}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          {!enabled && (
+            <Button size="sm" variant="outline" disabled={saving} onClick={() => void toggle(true)}>
+              一键开启
+            </Button>
+          )}
+          {enabled && (
+            <Button size="sm" variant="outline" disabled={saving} onClick={() => void toggle(false)}>
+              关闭并还原
+            </Button>
+          )}
+          {state && (
+            <span className="text-xs text-muted-foreground">
+              当前策略 {state.policy} · 普通写{state.allow_writes ? "已放行" : "未放行"} · 资产闸门覆盖
+              {state.asset_gate_allow_overrides_block ? "已开" : "未开"}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -645,6 +812,9 @@ export default function InterceptPage() {
           </p>
         </div>
       </div>
+
+      {/* ---- 自有站模式（一键）：放在最上面，因为它同时改动四处开关 ---- */}
+      <OwnedModeCard />
 
       {/* ---- 拦截范围信息条（规则匹配与模型兜底共用：不在范围内的工具两者都不介入）---- */}
       <div

@@ -182,7 +182,22 @@ type AssetGateDecision struct {
 //
 // allowRules 为空/无启用项时，允许闸门不生效（即不启用白名单，全部放行），
 // 避免「未配置允许规则」把所有资产挡掉。
+//
+// allowOverrides 为 true 时次序反转：任务级 allow 命中即放行，优先于全局
+// block。它对应「这条资产我明确声明是我自己的」这一人工意见，由设置
+// asset_gate_allow_overrides_block 显式开启（默认 false 保持原语义）。
 func EvaluateAssetGate(blockRules, allowRules []AssetInterceptRule, domains, ips, urls []string) AssetGateDecision {
+	return EvaluateAssetGateOpts(blockRules, allowRules, domains, ips, urls, false)
+}
+
+// EvaluateAssetGateOpts 是 EvaluateAssetGate 的完整形态，多一个
+// allowOverrides 开关（见上）。
+func EvaluateAssetGateOpts(blockRules, allowRules []AssetInterceptRule, domains, ips, urls []string, allowOverrides bool) AssetGateDecision {
+	if allowOverrides && hasEnabledRule(allowRules) {
+		if _, _, ok := MatchAssetInterceptRules(allowRules, domains, ips, urls); ok {
+			return AssetGateDecision{Allowed: true, Reason: ""}
+		}
+	}
 	if rule, _, ok := MatchAssetInterceptRules(blockRules, domains, ips, urls); ok {
 		return AssetGateDecision{Allowed: false, Reason: rule.Reason()}
 	}
@@ -239,10 +254,21 @@ func (s *AssetStore) CheckAssetsIntercept(taskID int64, ids []int64) ([]AssetInt
 	if err != nil {
 		return nil, err
 	}
+	// 任务级白名单是否优先于全局 block，由设置显式开启（默认 false＝block 优先）。
+	allowOverrides := s.db.GetBool("asset_gate_allow_overrides_block", false)
+	// 自有站模式：该目标已由人工一键声明为自有资产，直接放过资产闸门。
+	// 它只影响「能不能把这条资产纳入测试」，不影响任何具体的删除/破坏判定。
+	ownedOn := s.db.OwnedModeEnabled()
+	ownedTargets := s.db.OwnedModeTargets()
 	var hits []AssetInterceptHit
 	for _, a := range assets {
 		domains, ips, urls := a.interceptCandidates()
-		if d := EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
+		if ownedOn {
+			if _, ok := MatchOwnedTargets(ownedTargets, domains, ips, urls); ok {
+				continue
+			}
+		}
+		if d := EvaluateAssetGateOpts(blockRules, allowRules, domains, ips, urls, allowOverrides); !d.Allowed {
 			hits = append(hits, AssetInterceptHit{Asset: a, Reason: d.Reason})
 		}
 	}

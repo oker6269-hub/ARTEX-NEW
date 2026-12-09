@@ -47,6 +47,15 @@ func printBanner(addr string) {
 // whether to relaunch us (see selfupdate.ExitRestart) — so the body has to live
 // in a function that can *return* rather than os.Exit past its own defers.
 func main() {
+	// ARTEX_DIR is the install directory. Shipped MCP entries use it to stay
+	// path-independent (e.g. the bundled aimy-skill server resolves its PYTHONPATH
+	// as ${ARTEX_DIR}/integrations/aimy-skill). Set before anything else so the
+	// value is visible to every child process and to os.Expand in mcpdiscover.
+	if _, ok := os.LookupEnv("ARTEX_DIR"); !ok {
+		if abs, err := filepath.Abs(config.BaseDir()); err == nil {
+			_ = os.Setenv("ARTEX_DIR", abs)
+		}
+	}
 	os.Exit(run())
 }
 

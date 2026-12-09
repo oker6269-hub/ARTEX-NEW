@@ -861,6 +861,17 @@ INSERT INTO mcp_servers (name, transport, url, env, enabled)
 VALUES ('ScopeSentry', 'http', NULL, '{"X-API-Key":""}', false)
 ON CONFLICT (name) DO NOTHING;
 
+-- 内置 aimy-skill 检测器（vendored 在 integrations/aimy-skill，MIT）。
+-- 111 个命令以 stdio MCP 暴露，工具名 = 命令名；由 skill「aimy-toolkit」按需解锁。
+-- ${ARTEX_DIR} 在连接时展开为安装目录（见 server.expandMCPEnv），因此条目与机器路径无关。
+-- 前置依赖：pip install -r integrations/aimy-skill/requirements.txt（mcp 需要 Python>=3.10）。
+-- 用户改过 command/args/env 后不会被这里覆盖（ON CONFLICT DO NOTHING）。
+INSERT INTO mcp_servers (name, transport, command, args, env, enabled)
+VALUES ('aimy', 'stdio', 'python',
+        '["-m","aimy_mcp.server"]',
+        '{"PYTHONPATH":"${ARTEX_DIR}/integrations/aimy-skill"}', true)
+ON CONFLICT (name) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS mcp_tools_cache (
     id            BIGSERIAL PRIMARY KEY,
     server_id     BIGINT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,

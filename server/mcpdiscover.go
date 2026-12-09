@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -20,25 +22,60 @@ type mcpClient interface {
 	Close() error
 }
 
+// expandMCPEnv substitutes ${VAR} / $VAR in a command, argument, URL or env value.
+//
+// It exists so a shipped MCP entry can be path-independent: the bundled aimy-skill
+// server is seeded as `python -m aimy_mcp.server` with
+// PYTHONPATH=${ARTEX_DIR}/integrations/aimy-skill, and ARTEX_DIR is the directory
+// the binary lives in. Unknown variables expand to "" (same as os.ExpandEnv) so a
+// missing ARTEX_DIR degrades to a clear connect error instead of a literal path.
+func expandMCPEnv(s string) string {
+	if !strings.Contains(s, "$") {
+		return s
+	}
+	return os.Expand(s, func(k string) string {
+		v, _ := os.LookupEnv(k)
+		return v
+	})
+}
+
+func expandMCPEnvMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return in
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = expandMCPEnv(v)
+	}
+	return out
+}
+
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
 func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
+	env := expandMCPEnvMap(jsonStrMap(m.Env))
+	args := jsonStrSlice(m.Args)
+	for i := range args {
+		args[i] = expandMCPEnv(args[i])
+	}
+	command := expandMCPEnv(m.Command)
+	url := expandMCPEnv(m.URL)
 	switch m.Transport {
 	case "stdio":
-		if m.Command == "" {
+		if command == "" {
 			return nil, fmt.Errorf("stdio 传输缺少命令")
 		}
-		return mcp.NewStdioClient(ctx, m.Name, m.Command, jsonStrMap(m.Env), jsonStrSlice(m.Args)...)
+		return mcp.NewStdioClient(ctx, m.Name, command, env, args...)
 	case "http":
-		if m.URL == "" {
+		if url == "" {
 			return nil, fmt.Errorf("http 传输缺少 URL")
 		}
 		// env map doubles as HTTP headers (e.g. Authorization).
-		return mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
+		return mcphttp.New(ctx, m.Name, url, env, m.Insecure)
 	case "sse":
-		if m.URL == "" {
+		if url == "" {
 			return nil, fmt.Errorf("sse 传输缺少 URL")
 		}
-		return mcphttp.NewSSE(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
+		return mcphttp.NewSSE(ctx, m.Name, url, env, m.Insecure)
 	default:
 		return nil, fmt.Errorf("未知传输方式 %q", m.Transport)
 	}

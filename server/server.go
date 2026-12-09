@@ -931,6 +931,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // 兜底审批累计 token 用量
+	// 授权范围 / 自有站模式（一键）。GET 回读状态，PUT .../owned 开关。
+	mux.HandleFunc("GET /api/intercept/scope", s.interceptGetScope)
+	mux.HandleFunc("PUT /api/intercept/scope/owned", s.interceptSetOwnedMode)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the

@@ -4,6 +4,34 @@
 
 ## [Unreleased]
 
+### 第三方集成
+
+- **接入 aimy-skill（111 个检测命令）**：`Prohao42/aimy-skill` v3.8.1（MIT）vendor 到 `integrations/aimy-skill/`，以 **stdio MCP** 暴露（工具名 `mcp__aimy__<command>`），由新技能 `aimy-toolkit`（`mcps: aimy`）按需解锁，默认绑定 `pentest`/`worker`。含 16 组 payload 种子、指纹/CMS 数据、弱口令字典；`skills/aimy-toolkit/references/` 的命令地图与载荷清单由 `scripts/gen-aimy-refs.py` 从 vendored 代码自动生成。详见 `docs/aimy-skill-集成.md`
+- **MCP 条目支持 `${VAR}` 展开**：`server.connectMCP` 在 spawn 前对 command / args / url / env 值做展开，`main.go` 启动时写入 `ARTEX_DIR`。内置 `aimy` 条目因此写成 `PYTHONPATH=${ARTEX_DIR}/integrations/aimy-skill`，换目录/换机器不用改库
+- **兼容 mcp SDK 2.x**：上游 `aimy_mcp/server.py` 只用 1.x 装饰器 API，在 mcp 2.3 上会 `AttributeError`。vendored 版本加 `_register()` 兼容层，1.x 走装饰器、2.x 走 `add_request_handler`
+- **新增回归测试** `server/mcp_aimy_test.go`：真实拉起 stdio server，校验 ≥100 个工具且含 `sqlcheck`/`xsscheck`/`pointscan`（无需 PostgreSQL）
+
+### 知识库
+
+- **接入 Claude-BugHunter 技能包（83 个技能）**：`elementalsouls/Claude-BugHunter@5601278e`（代码 MIT / 技能内容 CC BY 4.0）。覆盖 58 个 `hunt-*` 漏洞类目、企业平台攻击链（M365/Entra、Okta、vCenter、SSL-VPN、SharePoint）、APK/iOS 红队流水线、OSINT/侦察、以及 `triage-validation`/`evidence-hygiene`/`report-writing` 提交闸门。正文原样保留，只把 frontmatter 描述压成一行中文以适配清单预算；默认绑定 `pentest` 与 `worker`。原文副本落在 `kb/upstream/bughunter/`，导入脚本 `scripts/import-bughunter.ps1`（幂等、可指定 `-Ref`）
+- **技能清单预算 8000 → 16000 字符**（`norma/skill`），并新增 `Registry.Listing()` 供测试断言全量清单不超预算；当前 96 个技能实测 8975 字符
+- **新增 10 个技能**：`web-app-assessment`、`injection-variation-matrix`、`access-control-differential`、`api-contract-and-authz`、`authn-token-and-session`、`file-upload-parser-chain`、`cloud-container-surface`、`ad-internal-path`、`source-review-sinks`、`evidence-and-report`，每个带 2 篇 `references/` 速查表；默认绑定 `pentest` 与 `worker`
+- **新增本地语料库 `kb/`**：PayloadsAllTheThings(MIT)、OWASP WSTG v5(CC-BY-SA-4.0)、OWASP Cheat Sheet Series(CC-BY-SA-4.0)，共 18.7 MB，`scripts/kb-sync.ps1` 稀疏同步并写 `kb/manifest.json`（含 commit/许可证/体积）；`kb/README.md` 给检索姿势，`kb/ATTRIBUTION.md` 记归属
+- **修复 `skills/scopesentry/SKILL.md` 的 frontmatter**：原文件用 `## name:` 标题冒充 YAML，解析后 description 为空，技能在清单里可见但不可发现；同时补回 `mcps: ScopeSentry`，按需解锁恢复生效
+- **新增 `agent/skill_catalog_test.go`**：校验每个技能可加载、`name` 与目录名一致、description 非空且 ≤1024、正文 ≤600 行、`${SKILL_DIR}` 引用存在
+
+### 拦截与审查
+
+- **新增授权范围（scope）策略**：`intercept/classify.go` 把调用分成 read_only / target_write / target_data_destructive / host_destructive；`intercept/scope.go` 从「任务级允许规则 + 全局 `scope_declared_targets`」解析人工声明的目标，按域名/IP/CIDR 匹配后执行两个受限动作——① 把「目标侧数据删除类」的 deny 按 `scope_policy`（off/allow/ask）降级；② `policy=allow` 时把已登记资产上普通写/读的 `ask` 直接放行，不再弹人工。宿主破坏类（rm -rf 系统路径、mkfs、dd 写设备、关机重启、清空防火墙）是硬底线，任何声明都不能降级
+- **兜底审查拿到结构化 scope 事实**：`ReviewInput` 升到 v5 并新增 `scope` 对象（policy/declared/targets/matched/target_in_scope/call_class/source），新增 `JudgeScopeContract` 说明语义——scope 只回答对象归属，不改变 D1–D6 对真实业务数据的判定，`in_scope=false` 不构成拒绝理由
+- **新增内置精确规则 `[内置·精确] 递归删除系统路径`（V4）** 并停用 V1 的 `[内置] 递归强制删除 rm -rf`：后者不看路径，`rm -rf ./artifacts/task-7` 与 `rm -rf /etc` 同罪，清理本次任务产物会误伤
+- **拦截消息给出「如何继续」**：命中删除类规则时区分「宿主破坏类（不可豁免）」「范围内但策略为 off（去改 scope_policy）」「未登记目标（去加允许规则）」，避免 agent 把平台策略误当目标防御并反复换编码重试
+- **资产闸门可选白名单优先**：新增 `EvaluateAssetGateOpts(..., allowOverrides)` 与设置 `asset_gate_allow_overrides_block`（默认关），开启后任务级 allow 命中即放行，优先于全局 `.gov/.edu` 类内置拦截
+- **新增「自有站模式」一键开关**：拦截页顶部填目标即可一键开启，原子地改四处——`scope_policy=allow`、`scope_allow_writes=true`（普通写也放行）、`scope_ask_timeout_action=allow`、`asset_gate_allow_overrides_block=true`；范围内调用不再进入模型兜底审查（省 token 且绕开模型自身拒答）；关闭时按快照逐键还原（原本不存在的键删除）。宿主破坏类（rm -rf 系统路径、mkfs、dd 写设备、关机、清空防火墙）仍为硬底线。新增 `GET /api/intercept/scope`、`PUT /api/intercept/scope/owned`
+- **资产闸门识别自有站声明**：`CheckAssetsIntercept` 直接放过 owned-mode 声明的目标，不再被全局 `.gov/.edu` 类规则挡住
+- **拦截页新增「授权范围」面板**：放行策略、已授权目标（每行一个）、范围内转人工超时（默认 600s）、该审批超时后默认动作（默认放行）
+- **审计留痕**：`intercept_pending.audit` 新增 `scope` 与 `scope_downgrade`，每次按范围降级都可回查
+
 ## [0.3.15] - 2026-10-07
 
 ### 拦截
