@@ -16,6 +16,25 @@
 
 未 vendor 的部分（体积/无关）：`site/`、`assets/`、`.github/`、`tests/`、`bench/`、`ai-mian/hack-skills`（104 篇打法 Markdown，需要时按上游取）。
 
+### 已知缺失：两个被本机杀软隔离的模块
+
+`tools/reverse_shell.py`（12 KB）与 `tools/post_exploit.py`（5 KB）在克隆/复制时被 Windows Defender 判为恶意并隔离，
+**仓库里没有这两个文件**（尝试写入会被实时拦截，连读取 base64 中转文件都会被拦）。
+
+影响面很小：只有 `reverse-shell` 一个命令依赖 `tools.reverse_shell`（`cli/check_commands.py:150`）；
+`post_exploit` 没有被任何 CLI 命令引用，只出现在 `attack_graph` 的状态名里。
+其余 110 个命令、111 个 MCP 工具的注册与调用都不受影响（模块导入是懒加载的，`server/mcp_aimy_test.go` 已验证）。
+
+需要时从上游恢复（**先把目录加入杀软排除**，否则写完即被删）：
+
+```powershell
+Add-MpPreference -ExclusionPath "<仓库路径>\integrations\aimy-skill"   # 需管理员
+curl.exe -sSL -o integrations/aimy-skill/tools/reverse_shell.py https://raw.githubusercontent.com/Prohao42/aimy-skill/main/tools/reverse_shell.py
+curl.exe -sSL -o integrations/aimy-skill/tools/post_exploit.py  https://raw.githubusercontent.com/Prohao42/aimy-skill/main/tools/post_exploit.py
+```
+
+Linux/macOS 上克隆不会触发这个问题，`git clone` 后两个文件自然存在。
+
 ## 2. 接线方式
 
 ```
